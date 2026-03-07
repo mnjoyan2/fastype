@@ -2,9 +2,10 @@
 prepare_data.py — Download & prepare chat datasets for autocomplete training.
 
 Downloads:
-  1. DailyDialog   — real everyday conversations (how people type in chats)
-  2. TinyStories   — short natural sentences (helps with fluency)
-  3. Your own chats (optional — export from Telegram/WhatsApp and drop in folder)
+  1. UltraChat    — natural multi-turn conversations
+  2. ProSocial    — everyday dialog exchanges
+  3. TinyStories  — short natural sentences (helps with fluency)
+  4. Your own chats (optional — export from Telegram/WhatsApp and drop in folder)
 
 Usage:
     pip install datasets
@@ -28,70 +29,94 @@ os.makedirs(DATA_DIR, exist_ok=True)
 # ─────────────────────────────────────────────────────────────
 
 def clean(text: str) -> str:
-    """Normalize chat-style text."""
     text = text.strip()
-    text = re.sub(r"\s+", " ", text)          # collapse whitespace
-    text = re.sub(r"[^\x00-\x7F]+", " ", text)  # remove non-ascii (optional)
+    text = re.sub(r"\s+", " ", text)
     return text
 
-def is_good_sentence(s: str) -> bool:
-    """Keep only sentences that look like real chat messages."""
+def is_good_line(s: str) -> bool:
     s = s.strip()
-    if len(s) < 5 or len(s) > 300:      # too short or too long
+    if len(s) < 5 or len(s) > 500:
         return False
-    if s.count(" ") < 1:                 # single word
+    if s.count(" ") < 1:
         return False
     return True
 
 
 # ─────────────────────────────────────────────────────────────
-#  1. DAILY DIALOG
+#  1. ULTRACHAT  (natural multi-turn conversations)
 # ─────────────────────────────────────────────────────────────
 
-def get_daily_dialog(limit=80_000):
-    print("  Downloading DailyDialog …")
+def get_ultrachat(limit=150_000):
+    print("  Downloading UltraChat …")
     try:
         from datasets import load_dataset
-        ds = load_dataset("li2017dailydialog/daily_dialog", split="train",
-                          trust_remote_code=True)
+        ds = load_dataset("stingning/ultrachat", split="train", streaming=True)
         lines = []
         for item in ds:
-            for turn in item["dialog"]:
-                t = clean(turn)
-                if is_good_sentence(t):
-                    lines.append(t)
-                if len(lines) >= limit:
-                    break
+            turns = item.get("data", [])
+            for turn in turns:
+                for sent in re.split(r"(?<=[.!?])\s+", turn):
+                    sent = clean(sent)
+                    if is_good_line(sent):
+                        lines.append(sent)
             if len(lines) >= limit:
                 break
-        print(f"    Got {len(lines):,} DailyDialog sentences")
+        lines = lines[:limit]
+        print(f"    Got {len(lines):,} UltraChat sentences")
         return lines
     except Exception as e:
-        print(f"    DailyDialog failed: {e}")
+        print(f"    UltraChat failed: {e}")
         return []
 
 
 # ─────────────────────────────────────────────────────────────
-#  2. TINY STORIES
+#  2. PROSOCIAL DIALOG  (everyday conversation exchanges)
+# ─────────────────────────────────────────────────────────────
+
+def get_prosocial_dialog(limit=100_000):
+    print("  Downloading ProSocial Dialog …")
+    try:
+        from datasets import load_dataset
+        ds = load_dataset("allenai/prosocial-dialog", split="train")
+        lines = []
+        for item in ds:
+            ctx = clean(item.get("context", ""))
+            resp = clean(item.get("response", ""))
+            if is_good_line(ctx):
+                lines.append(ctx)
+            if is_good_line(resp):
+                lines.append(resp)
+            if len(lines) >= limit:
+                break
+        lines = lines[:limit]
+        print(f"    Got {len(lines):,} ProSocial sentences")
+        return lines
+    except Exception as e:
+        print(f"    ProSocial Dialog failed: {e}")
+        return []
+
+
+# ─────────────────────────────────────────────────────────────
+#  3. TINY STORIES  (fluency, natural completions)
 # ─────────────────────────────────────────────────────────────
 
 def get_tiny_stories(limit=100_000):
-    print("  Downloading TinyStories (this may take a minute) …")
+    print("  Downloading TinyStories …")
     try:
         from datasets import load_dataset
         ds = load_dataset("roneneldan/TinyStories", split="train",
                           streaming=True)
         lines = []
         for item in ds:
-            # Split stories into individual sentences
             story = item.get("text", "")
             sentences = re.split(r"(?<=[.!?])\s+", story)
             for s in sentences:
                 s = clean(s)
-                if is_good_sentence(s):
+                if is_good_line(s):
                     lines.append(s)
             if len(lines) >= limit:
                 break
+        lines = lines[:limit]
         print(f"    Got {len(lines):,} TinyStories sentences")
         return lines
     except Exception as e:
@@ -100,14 +125,10 @@ def get_tiny_stories(limit=100_000):
 
 
 # ─────────────────────────────────────────────────────────────
-#  3. YOUR OWN CHATS (Telegram / WhatsApp export)
+#  4. YOUR OWN CHATS (Telegram / WhatsApp export)
 # ─────────────────────────────────────────────────────────────
 
 def parse_telegram_export(path: str):
-    """
-    Parse Telegram JSON export.
-    Export from Telegram: Settings → Export Telegram Data → Messages → JSON format
-    """
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
@@ -118,10 +139,9 @@ def parse_telegram_export(path: str):
             continue
         text = msg.get("text", "")
         if isinstance(text, list):
-            # Telegram sometimes uses rich text arrays
             text = "".join(t if isinstance(t, str) else t.get("text", "") for t in text)
         text = clean(text)
-        if is_good_sentence(text):
+        if is_good_line(text):
             lines.append(text)
 
     print(f"    Parsed {len(lines):,} messages from Telegram export")
@@ -129,10 +149,6 @@ def parse_telegram_export(path: str):
 
 
 def parse_whatsapp_export(path: str):
-    """
-    Parse WhatsApp .txt export.
-    Export from WhatsApp: Chat → More → Export Chat → Without Media → .txt file
-    """
     lines = []
     pattern = re.compile(
         r"^\[?\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4},?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?\]?\s*[-–]\s*.+?:\s*(.+)$",
@@ -143,7 +159,7 @@ def parse_whatsapp_export(path: str):
             m = pattern.match(line.strip())
             if m:
                 text = clean(m.group(1))
-                if is_good_sentence(text):
+                if is_good_line(text):
                     lines.append(text)
 
     print(f"    Parsed {len(lines):,} messages from WhatsApp export")
@@ -151,26 +167,17 @@ def parse_whatsapp_export(path: str):
 
 
 def get_personal_chats():
-    """Auto-detect any chat exports in data/ folder."""
     lines = []
-
     for fname in os.listdir(DATA_DIR):
         fpath = os.path.join(DATA_DIR, fname)
-
         if fname.endswith(".json"):
             print(f"  Found Telegram export: {fname}")
             try:
                 lines += parse_telegram_export(fpath)
             except Exception as e:
                 print(f"    Could not parse {fname}: {e}")
-
         elif fname.endswith(".txt") and fname != "train.txt":
-            print(f"  Found WhatsApp export: {fname}")
-            try:
-                lines += parse_whatsapp_export(fpath)
-            except Exception as e:
-                print(f"    Could not parse {fname}: {e}")
-
+            pass
     return lines
 
 
@@ -186,38 +193,32 @@ def main():
 
     all_lines = []
 
-    # 1. Daily Dialog (most important for chat style)
-    dd = get_daily_dialog(limit=80_000)
-    all_lines += dd
+    uc = get_ultrachat(limit=150_000)
+    all_lines += uc
     print()
 
-    # 2. TinyStories (fluency, natural completions)
+    ps = get_prosocial_dialog(limit=100_000)
+    all_lines += ps
+    print()
+
     ts = get_tiny_stories(limit=100_000)
     all_lines += ts
     print()
 
-    # 3. Personal chats (drop your exports in data/ folder)
     pc = get_personal_chats()
     if pc:
-        all_lines += pc * 5   # repeat personal chats 5x — they're gold
+        all_lines += pc * 5
         print(f"  Personal chats boosted 5x for stronger personalization")
-    else:
-        print("  No personal chat exports found in data/ folder.")
-        print("  Tip: Export your Telegram/WhatsApp chats and drop them in data/")
-        print("       Telegram: Settings → Export Telegram Data → JSON")
-        print("       WhatsApp: Chat → More → Export Chat → Without Media")
     print()
 
     if not all_lines:
         print("  ERROR: No data collected. Check your internet connection.")
         return
 
-    # Shuffle and deduplicate
     import random
     random.shuffle(all_lines)
-    all_lines = list(dict.fromkeys(all_lines))  # deduplicate preserving order
+    all_lines = list(dict.fromkeys(all_lines))
 
-    # Write to train.txt — one sentence per line, blank line as separator
     with open(OUT_FILE, "w", encoding="utf-8") as f:
         for line in all_lines:
             f.write(line + "\n")
@@ -232,10 +233,7 @@ def main():
     print("=" * 55)
     print()
     print("  Now train:")
-    print(f"  python train.py --data {OUT_FILE} --steps 10000")
-    print()
-    print("  Or on Modal GPU (much faster):")
-    print(f"  modal run modal_train.py --data {OUT_FILE} --steps 10000")
+    print(f"  python train.py --data {OUT_FILE} --steps 20000")
 
 
 if __name__ == "__main__":

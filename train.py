@@ -21,6 +21,8 @@ import time
 import random
 import argparse
 import torch
+
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 from model import LLM, Tokenizer, Config
 
 # ─────────────────────────────────────────────────────────────
@@ -30,11 +32,11 @@ from model import LLM, Tokenizer, Config
 def parse_args():
     p = argparse.ArgumentParser(description="Train your LLM")
     p.add_argument("--data",    type=str,   default=None,    help="Path to .txt training file")
-    p.add_argument("--steps",   type=int,   default=3000,    help="Training steps (default 3000)")
-    p.add_argument("--batch",   type=int,   default=32,      help="Batch size")
-    p.add_argument("--ctx",     type=int,   default=256,     help="Context length")
+    p.add_argument("--steps",   type=int,   default=20000,   help="Training steps (default 20000)")
+    p.add_argument("--batch",   type=int,   default=16,      help="Batch size")
+    p.add_argument("--ctx",     type=int,   default=512,     help="Context length")
     p.add_argument("--lr",      type=float, default=3e-4,    help="Learning rate")
-    p.add_argument("--vocab",   type=int,   default=4096,    help="Vocabulary size")
+    p.add_argument("--vocab",   type=int,   default=16384,   help="Vocabulary size")
     p.add_argument("--resume",  action="store_true",         help="Resume from checkpoint")
     p.add_argument("--out",     type=str,   default="model_checkpoint.pt")
     p.add_argument("--log",     type=int,   default=100,     help="Log every N steps")
@@ -167,10 +169,10 @@ def train():
     cfg = Config(
         vocab_size   = tokenizer.size,
         context_len  = args.ctx,
-        n_layers     = 6,
-        n_heads      = 6,
-        embed_dim    = 192,
-        ffn_dim      = 768,
+        n_layers     = 12,
+        n_heads      = 12,
+        embed_dim    = 384,
+        ffn_dim      = 1536,
         dropout      = 0.1,
     )
 
@@ -189,7 +191,7 @@ def train():
         model.parameters(), lr=args.lr,
         betas=(0.9, 0.95), weight_decay=0.1
     )
-    scaler = torch.cuda.amp.GradScaler(enabled=(device == "cuda"))
+    scaler = torch.amp.GradScaler("cuda", enabled=(device == "cuda"))
 
     # ── Training loop ──
     loader = make_batches(ids, args.ctx, args.batch)
@@ -241,14 +243,15 @@ def train():
         # ── Sample ──
         if step % args.sample == 0:
             model.eval()
-            prompt = "the "
-            p_ids = tokenizer.encode(prompt, add_bos=True)
-            inp   = torch.tensor([p_ids], dtype=torch.long).to(device)
-            out   = model.generate(inp, max_new=40, temperature=0.8)
-            gen   = tokenizer.decode(out[0, len(p_ids):].tolist())
+            sample_prompts = ["the ", "Հայաստանը ", "I love ", "Երևանը "]
             print(f"\n  ── Sample at step {step} ──")
-            print(f"  Prompt : \"{prompt}\"")
-            print(f"  Output : \"{gen.strip()}\"\n")
+            for prompt in sample_prompts:
+                p_ids = tokenizer.encode(prompt, add_bos=True)
+                inp   = torch.tensor([p_ids], dtype=torch.long).to(device)
+                out   = model.generate(inp, max_new=40, temperature=0.8)
+                gen   = tokenizer.decode(out[0, len(p_ids):].tolist())
+                print(f"  [{prompt.strip():>12}] : {gen.strip()}")
+            print()
             model.train()
 
         # ── Save ──
